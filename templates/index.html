@@ -244,3 +244,4 @@
       const nMat = new Float32Array([cy, sx*sy, -cx*sy, 0, cx, sx, sy, -sx*cy, cx*cy]);
 
       gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'uMVP'), false, mvp);
+    }
