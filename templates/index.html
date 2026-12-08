@@ -13,21 +13,13 @@
     input[type="range"] { width: 100%; accent-color: #3b82f6; }
     select, input[type="file"] { width: 100%; padding: 6px; background: #262a30; color: #fff; border: 1px solid #3a404a; border-radius: 4px; }
     #main { flex: 1; display: flex; flex-direction: column; }
-    #viewport { flex: 1; position: relative; }
+    #viewport { flex: 1; position: relative; cursor: grab; }
+    #viewport:active { cursor: grabbing; }
+    canvas { width: 100%; height: 100%; display: block; }
     #maps-bar { height: 150px; background: #181a1f; border-top: 1px solid #2d323b; display: flex; gap: 12px; padding: 10px; overflow-x: auto; }
     .map-card { text-align: center; font-size: 0.75rem; color: #9ca3af; }
-    .map-card img { height: 105px; width: 105px; object-fit: cover; border-radius: 4px; border: 1px solid #374151; display: block; margin-bottom: 4px; }
+    .map-card img { height: 105px; width: 105px; object-fit: cover; border-radius: 4px; border: 1px solid #374151; display: block; margin-bottom: 4px; background: #0f1115; }
   </style>
-  <script type="importmap">
-    {
-      "imports": {
-        "three": "/static/three.module.js",
-        "three/addons/controls/OrbitControls.js": "/static/OrbitControls.js"
-      }
-    }
-  </script>
-
-
 </head>
 <body>
   <div id="sidebar">
@@ -40,7 +32,6 @@
       <label>3D Preview Mesh</label>
       <select id="meshSelect">
         <option value="sphere">Sphere</option>
-        <option value="box">Cube</option>
         <option value="plane">Plane (Tiled 2x2)</option>
       </select>
     </div>
@@ -72,7 +63,7 @@
   </div>
 
   <div id="main">
-    <div id="viewport"></div>
+    <div id="viewport"><canvas id="glcanvas"></canvas></div>
     <div id="maps-bar">
       <div class="map-card"><img id="img-albedo" />Albedo</div>
       <div class="map-card"><img id="img-height" />Height</div>
@@ -83,123 +74,173 @@
     </div>
   </div>
 
-  <script type="module">
-    import * as THREE from 'three';
-    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+  <script>
+    const canvas = document.getElementById('glcanvas');
+    const gl = canvas.getContext('webgl2');
 
-    const container = document.getElementById('viewport');
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x111317);
+    const vsSource = `#version 300 es
+    layout(location=0) in vec3 aPos;
+    layout(location=1) in vec3 aNorm;
+    layout(location=2) in vec2 aUV;
+    uniform mat4 uMVP;
+    uniform mat3 uNormalMat;
+    uniform float uRepeat;
+    out vec2 vUV;
+    out vec3 vNorm;
+    out vec3 vPos;
+    void main() {
+      vUV = aUV * uRepeat;
+      vNorm = normalize(uNormalMat * aNorm);
+      vPos = (uMVP * vec4(aPos, 1.0)).xyz;
+      gl_Position = uMVP * vec4(aPos, 1.0);
+    }`;
 
-    const camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 0.1, 100);
-    camera.position.set(0, 0, 3.2);
+    const fsSource = `#version 300 es
+    precision highp float;
+    in vec2 vUV;
+    in vec3 vNorm;
+    in vec3 vPos;
+    uniform sampler2D uAlbedo;
+    uniform sampler2D uNormal;
+    uniform sampler2D uRoughness;
+    uniform sampler2D uAO;
+    uniform vec3 uLightDir;
+    out vec4 fragColor;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setSize(container.clientWidth, container.clientHeight);
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    container.appendChild(renderer.domElement);
+    void main() {
+      vec3 albedo = texture(uAlbedo, vUV).rgb;
+      vec3 mapN = texture(uNormal, vUV).rgb * 2.0 - 1.0;
+      float rough = texture(uRoughness, vUV).r;
+      float ao = texture(uAO, vUV).r;
 
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
+      vec3 N = normalize(vNorm + vec3(mapN.x, mapN.y, 0.0) * 0.85);
+      vec3 L = normalize(uLightDir);
+      vec3 V = vec3(0.0, 0.0, 1.0);
+      vec3 H = normalize(L + V);
 
-    const dirLight = new THREE.DirectionalLight(0xffffff, 2.5);
-    dirLight.position.set(2, 2, 3);
-    scene.add(dirLight);
-    scene.add(new THREE.AmbientLight(0xffffff, 0.4));
+      float diff = max(dot(N, L), 0.0);
+      float shininess = mix(64.0, 4.0, rough);
+      float spec = pow(max(dot(N, H), 0.0), shininess) * (1.0 - rough * 0.8);
 
-    const material = new THREE.MeshStandardMaterial({ roughness: 1.0, metalness: 0.0 });
-    const geometries = {
-      sphere: new THREE.SphereGeometry(1, 64, 64),
-      box: new THREE.BoxGeometry(1.5, 1.5, 1.5, 32, 32, 32),
-      plane: new THREE.PlaneGeometry(2.4, 2.4, 64, 64)
-    };
-    let mesh = new THREE.Mesh(geometries.sphere, material);
-    scene.add(mesh);
+      vec3 color = albedo * ao * (0.22 + diff * 0.95) + vec3(spec * 0.45);
+      fragColor = vec4(color, 1.0);
+    }`;
 
-    const loader = new THREE.TextureLoader();
-    function applyTexture(url, isColor = false, repeat = 1) {
-      const tex = loader.load(url);
-      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-      tex.repeat.set(repeat, repeat);
-      if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
-      return tex;
+    function compile(type, src) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      return s;
+    }
+    const prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSource));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSource));
+    gl.linkProgram(prog);
+    gl.useProgram(prog);
+
+    function createSphere(stacks = 48, slices = 48) {
+      const pos = [], norm = [], uv = [], idx = [];
+      for (let i = 0; i <= stacks; i++) {
+        const v = i / stacks, phi = v * Math.PI;
+        for (let j = 0; j <= slices; j++) {
+          const u = j / slices, theta = u * Math.PI * 2;
+          const x = Math.cos(theta) * Math.sin(phi);
+          const y = Math.cos(phi);
+          const z = Math.sin(theta) * Math.sin(phi);
+          pos.push(x * 0.72, y * 0.72, z * 0.72);
+          norm.push(x, y, z);
+          uv.push(u, v);
+        }
+      }
+      for (let i = 0; i < stacks; i++) {
+        for (let j = 0; j < slices; j++) {
+          const a = i * (slices + 1) + j, b = a + slices + 1;
+          idx.push(a, b, a + 1, b, b + 1, a + 1);
+        }
+      }
+      return { pos: new Float32Array(pos), norm: new Float32Array(norm), uv: new Float32Array(uv), idx: new Uint16Array(idx) };
     }
 
-    let debounceTimer;
-    async function updateMaps() {
-      const repeat = document.getElementById('meshSelect').value === 'plane' ? 2 : 1;
-      const payload = {
-        seamless: document.getElementById('seamless').value,
-        contrast: document.getElementById('contrast').value,
-        blur: document.getElementById('blur').value,
-        normal_strength: document.getElementById('normal_strength').value,
-        ao_strength: document.getElementById('ao_strength').value
+    function createPlane() {
+      return {
+        pos: new Float32Array([-0.75,-0.75,0, 0.75,-0.75,0, 0.75,0.75,0, -0.75,0.75,0]),
+        norm: new Float32Array([0,0,1, 0,0,1, 0,0,1, 0,0,1]),
+        uv: new Float32Array([0,1, 1,1, 1,0, 0,0]),
+        idx: new Uint16Array([0,1,2, 0,2,3])
       };
-
-      const res = await fetch('/process', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-
-      ['albedo', 'height', 'normal', 'roughness', 'ao', 'orm'].forEach(k => {
-        document.getElementById(`img-${k}`).src = data[k];
-      });
-
-      material.map = applyTexture(data.albedo, true, repeat);
-      material.normalMap = applyTexture(data.normal, false, repeat);
-      material.roughnessMap = applyTexture(data.roughness, false, repeat);
-      material.aoMap = applyTexture(data.ao, false, repeat);
-      material.displacementMap = applyTexture(data.height, false, repeat);
-      material.displacementScale = 0.08;
-      material.needsUpdate = true;
     }
 
-    // Bind sliders
-    ['seamless', 'contrast', 'blur', 'normal_strength', 'ao_strength'].forEach(id => {
-      const el = document.getElementById(id);
-      const labelMap = { seamless: 'val-seamless', contrast: 'val-contrast', blur: 'val-blur', normal_strength: 'val-normal', ao_strength: 'val-ao' };
-      el.addEventListener('input', () => {
-        document.getElementById(labelMap[id]).textContent = el.value;
-        clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(updateMaps, 120);
+    const meshes = { sphere: createSphere(), plane: createPlane() };
+    let currentMesh = meshes.sphere;
+    const vao = gl.createVertexArray();
+    const buffers = [gl.createBuffer(), gl.createBuffer(), gl.createBuffer(), gl.createBuffer()];
+
+    function uploadMesh(m) {
+      gl.bindVertexArray(vao);
+      [m.pos, m.norm, m.uv].forEach((arr, i) => {
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffers[i]);
+        gl.bufferData(gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(i);
+        gl.vertexAttribPointer(i, i === 2 ? 2 : 3, gl.FLOAT, false, 0, 0);
       });
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers[3]);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.idx, gl.STATIC_DRAW);
+      currentMesh = m;
+    }
+    uploadMesh(meshes.sphere);
+
+    const textures = {};
+    ['albedo', 'normal', 'roughness', 'ao'].forEach((name, unit) => {
+      const tex = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([128,128,255,255]));
+      gl.uniform1i(gl.getUniformLocation(prog, 'u' + name.charAt(0).toUpperCase() + name.slice(1)), unit);
+      textures[name] = { tex, unit };
     });
 
-    document.getElementById('lightAngle').addEventListener('input', (e) => {
-      const rad = (e.target.value * Math.PI) / 180;
-      document.getElementById('val-light').textContent = `${e.target.value}°`;
-      dirLight.position.set(Math.cos(rad) * 3, 2, Math.sin(rad) * 3);
-    });
-
-    document.getElementById('meshSelect').addEventListener('change', (e) => {
-      mesh.geometry = geometries[e.target.value];
-      updateMaps();
-    });
-
-    document.getElementById('fileInput').addEventListener('change', async (e) => {
-      const formData = new FormData();
-      formData.append('image', e.target.files[0]);
-      await fetch('/upload', { method: 'POST', body: formData });
-      updateMaps();
-    });
-
-    window.addEventListener('resize', () => {
-      camera.aspect = container.clientWidth / container.clientHeight;
-      camera.updateProjectionMatrix();
-      renderer.setSize(container.clientWidth, container.clientHeight);
-    });
-
-    function animate() {
-      requestAnimationFrame(animate);
-      controls.update();
-      renderer.render(scene, camera);
+    function setTexture(name, dataUrl) {
+      const img = new Image();
+      img.onload = () => {
+        const { tex, unit } = textures[name];
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.generateMipmap(gl.TEXTURE_2D);
+      };
+      img.src = dataUrl;
     }
 
-    updateMaps();
-    animate();
-  </script>
-</body>
-</html>
+    let rotX = 0.2, rotY = 0.4, dragging = false, lastX = 0, lastY = 0, lightDeg = 45;
+    canvas.addEventListener('mousedown', e => { dragging = true; lastX = e.clientX; lastY = e.clientY; });
+    window.addEventListener('mouseup', () => dragging = false);
+    window.addEventListener('mousemove', e => {
+      if (!dragging) return;
+      rotY += (e.clientX - lastX) * 0.01;
+      rotX += (e.clientY - lastY) * 0.01;
+      lastX = e.clientX; lastY = e.clientY;
+    });
+
+    function render() {
+      canvas.width = canvas.clientWidth;
+      canvas.height = canvas.clientHeight;
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.clearColor(0.07, 0.08, 0.1, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.enable(gl.DEPTH_TEST);
+
+      const aspect = canvas.width / canvas.height;
+      const cx = Math.cos(rotX), sx = Math.sin(rotX), cy = Math.cos(rotY), sy = Math.sin(rotY);
+      const sxScale = 1 / aspect;
+      const mvp = new Float32Array([
+        cy * sxScale, sx * sy, -cx * sy, 0,
+        0, cx, sx, 0,
+        sy * sxScale, -sx * cy, cx * cy, 0,
+        0, 0, 0, 1
+      ]);
+      const nMat = new Float32Array([cy, sx*sy, -cx*sy, 0, cx, sx, sy, -sx*cy, cx*cy]);
+
+      gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'uMVP'), false, mvp);
