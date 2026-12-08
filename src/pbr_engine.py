@@ -50,12 +50,18 @@ def generate_height_map(
 
 def generate_normal_map(height: np.ndarray, strength: float = 2.0) -> np.ndarray:
     """Computes a tangent-space RGB normal map from a height map using Sobel filters."""
-    # Wrap border padding and ensure float32 for OpenCV Sobel compatibility
     padded = np.pad(height, pad_width=1, mode="wrap").astype(np.float32)
 
     dx = cv2.Sobel(padded, cv2.CV_32F, 1, 0, ksize=3)[1:-1, 1:-1] * strength
     dy = cv2.Sobel(padded, cv2.CV_32F, 0, 1, ksize=3)[1:-1, 1:-1] * strength
     dz = np.ones_like(height, dtype=np.float32)
+
+    normals = np.stack((-dx, -dy, dz), axis=-1)
+    norm = np.linalg.norm(normals, axis=-1, keepdims=True)
+    normals = normals / np.maximum(norm, 1e-6)
+
+    
+    return (normals * 0.5) + 0.5
 
 
 def generate_roughness_map(
