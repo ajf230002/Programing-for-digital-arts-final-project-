@@ -179,19 +179,22 @@ window.addEventListener('DOMContentLoaded', () => {
     requestAnimationFrame(render);
   }
 
-  let timer;
-  async function updateMaps() {
-    const payload = {
+  function getSliderPayload() {
+    return {
       seamless: document.getElementById('seamless').value,
       contrast: document.getElementById('contrast').value,
       blur: document.getElementById('blur').value,
       normal_strength: document.getElementById('normal_strength').value,
       ao_strength: document.getElementById('ao_strength').value
     };
+  }
+
+  let timer;
+  async function updateMaps() {
     const res = await fetch('/process', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(getSliderPayload())
     });
     if (!res.ok) {
       const err = await res.json();
@@ -228,6 +231,31 @@ window.addEventListener('DOMContentLoaded', () => {
     fd.append('image', e.target.files[0]);
     await fetch('/upload', { method: 'POST', body: fd });
     updateMaps();
+  });
+
+  document.getElementById('exportBtn').addEventListener('click', async () => {
+    const btn = document.getElementById('exportBtn');
+    btn.textContent = 'Packaging UE5 ZIP...';
+    btn.disabled = true;
+
+    const res = await fetch('/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(getSliderPayload())
+    });
+
+    if (res.ok) {
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'UE5_PBR_Textures.zip';
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    btn.textContent = 'Export Unreal Engine PBR (.zip)';
+    btn.disabled = false;
   });
 
   updateMaps();
